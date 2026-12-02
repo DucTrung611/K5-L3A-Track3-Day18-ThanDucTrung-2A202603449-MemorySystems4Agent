@@ -5,7 +5,7 @@
 - Họ và tên: Thân Đức Trung
 - MSSV: 2A202603449
 - Link repo: https://github.com/DucTrung611/K5-L3A-Track3-Day18-ThanDucTrung-2A202603449-MemorySystems4Agent
-- Commit code đã chạy: core `95f8fa7`; bonus `[điền hash commit bonus]`
+- Commit code đã chạy: core `95f8fa7`; bonus `c668cde` (log trong `lab/results/` sinh từ code của commit này)
 - Môi trường: Windows 11 Pro, Python 3.11.5, venv `.venv` chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0); không API key, không mạng.
 - Lệnh (từ root, Git Bash, `set -o pipefail`, `PYTHONIOENCODING=utf-8`):
 
@@ -206,8 +206,8 @@ Lệnh in provider và model (key chỉ hiện "set (redacted)"), bảng 6 chỉ
 | C7 | 10/10 | Recall 0/0.5/1, quality 0–5 có công thức, đủ 6 cột |
 | C8 | 10/10 | Test spy pass; recall ngay sau từng conversation, thread mới riêng; state tạm; 2 lần chạy giống nhau |
 | C9 | 5/5 | 4 test có assertion thật và bắt được 3 lỗi cố ý |
-| C10 | 9/10 | Đủ mục, có log; cần điền hash commit bonus |
-| **Tổng bắt buộc** | **98/100** | |
+| C10 | 10/10 | Đủ mục, có log, ghi commit code đã chạy |
+| **Tổng bắt buộc** | **99/100** | |
 | B1 | 3/3 | Ca thấp/cao, đối chứng ngưỡng 0 và 0.7, không giảm recall trên dataset |
 | B2 | 3/3 | Đồng hồ giả xác định, tần suất kéo dài nửa chu kỳ, phân tích nguy cơ quên fact đúng |
 | B3 | 4/4 | Provider từ config; log thật đã che key; so sánh offline/live 6 chỉ số + token provider; phân tích chi phí/rủi ro; core không cần key |
