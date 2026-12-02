@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import estimate_tokens
+from memory_store import compose_offline_response, estimate_tokens, extract_profile_updates, merge_profile
 from model_provider import build_chat_model
 
 
@@ -16,12 +16,11 @@ class SessionState:
 
 
 class BaselineAgent:
-    """TODO CP2: implement Agent A.
+    """Agent A — đối chứng chỉ có within-session memory.
 
-    Requirements:
-    - Within-session memory only
-    - No persistent `User.md`
-    - Should forget long-term facts across new threads
+    - Lịch sử được giữ nguyên văn theo `thread_id` trên RAM; không có `User.md`, không compact.
+    - Thread mới (kể cả cùng user) bắt đầu trống nên quên mọi fact cũ.
+    - Mỗi lượt prompt = toàn bộ lịch sử thread + message hiện tại, nên tổng prompt tăng ~bậc hai.
     """
 
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
@@ -35,26 +34,21 @@ class BaselineAgent:
         self.langchain_agent = None
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: return the agent response and token accounting.
+        """Trả `{"response": str, "prompt_tokens": int, "mode": "offline"}`.
 
-        Pseudocode:
-        - If a live agent exists, call the live path.
-        - Otherwise use a deterministic offline path.
-
-        Return contract (dùng chung cho benchmark và chấm tự động):
-        - trả về `dict` có ít nhất key `"response"` (str): câu trả lời của agent
-        - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
+        `user_id` cố ý không được dùng để tra cứu: Baseline không mang fact qua thread.
         """
 
-        raise NotImplementedError
+        # Live mode là bonus và chưa triển khai; core luôn đi đường offline xác định.
+        return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
-        # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.token_usage if session else 0
 
     def prompt_token_usage(self, thread_id: str) -> int:
-        # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.prompt_tokens_processed if session else 0
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -65,16 +59,24 @@ class BaselineAgent:
         return 0
 
     def _reply_offline(self, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: implement a simple offline behavior.
+        session = self.sessions.setdefault(thread_id, SessionState())
+        session.messages.append({"role": "user", "content": message})
 
-        Suggested behavior:
-        - Store the new user message in the session
-        - Generate a short deterministic reply
-        - Update token counts
-        - Never remember facts across different thread ids
-        """
+        # Prompt của lượt này: toàn bộ lịch sử thread, message hiện tại tính đúng một lần.
+        prompt_tokens = sum(estimate_tokens(item["content"]) for item in session.messages)
 
-        raise NotImplementedError
+        # "Nhớ" chỉ bằng cách đọc lại lịch sử của chính thread này.
+        facts: dict[str, str] = {}
+        for item in session.messages:
+            if item["role"] == "user":
+                facts = merge_profile(facts, extract_profile_updates(item["content"]))
+        updated = extract_profile_updates(message).keys()
+        response = compose_offline_response(facts, message, updated)
+
+        session.messages.append({"role": "assistant", "content": response})
+        session.token_usage += estimate_tokens(message) + estimate_tokens(response)
+        session.prompt_tokens_processed += prompt_tokens
+        return {"response": response, "prompt_tokens": prompt_tokens, "mode": "offline"}
 
     def _maybe_build_langchain_agent(self):
         """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
