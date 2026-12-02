@@ -5,7 +5,7 @@
 - Họ và tên: Thân Đức Trung
 - MSSV: 2A202603449
 - Link repo: https://github.com/DucTrung611/K5-L3A-Track3-Day18-ThanDucTrung-2A202603449-MemorySystems4Agent
-- Commit code đã chạy: `[điền hash sau khi commit bài làm]`
+- Commit code đã chạy: `eat: implement advanced and baseline memory agents with benchmarking tools`
 - Môi trường: Windows 11 Pro, Python 3.11.5, venv `.venv` chỉ cài `lab/config/requirements.txt` (pytest 8.4.2, python-dotenv 1.0.1, tabulate 0.9.0); không API key, không mạng.
 - Lệnh (từ root, Git Bash, `set -o pipefail`, `PYTHONIOENCODING=utf-8`):
 
