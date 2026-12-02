@@ -1,0 +1,17 @@
+# Live vs offline (bonus B3)
+provider=openai, model=gpt-4o-mini, temperature=0.0, api_key=set (redacted)
+suite=Long-Context Stress, compact_threshold_tokens=600, compact_keep_messages=4
+
+| Agent              |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|--------------------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline (offline) |                2605 |                     21719 |                  0.000 |               1.00 |                       0 |             0 |
+| Baseline (live)    |                5184 |                     40109 |                  0.000 |               2.00 |                       0 |             0 |
+| Advanced (offline) |                2637 |                      8595 |                  1.000 |               5.00 |                     238 |             9 |
+| Advanced (live)    |                4684 |                     13214 |                  1.000 |               5.00 |                     238 |            28 |
+
+| Agent              |   Live calls |   Provider input tokens |   Provider output tokens |   Fallbacks |
+|--------------------|--------------|-------------------------|--------------------------|-------------|
+| Baseline (offline) |            0 |                       0 |                        0 |           0 |
+| Baseline (live)    |           19 |                   44653 |                     3076 |           0 |
+| Advanced (offline) |            0 |                       0 |                        0 |           0 |
+| Advanced (live)    |           19 |                   15767 |                     2783 |           0 |

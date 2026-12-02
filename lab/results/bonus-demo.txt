@@ -1,0 +1,25 @@
+# Bonus demo (offline, deterministic)
+
+## B1 — confidence threshold (out-of-dataset scenario)
+Teach: Mình tên là Hoàng Mai. Mình sống ở Cần Thơ và làm data engineer. | Có lẽ tháng sau mình sẽ chuyển về Đà Lạt. | Mình đang tính chuyển sang làm product manager. | Hình như mình thích uống trà đào.
+Ask (new thread): Hiện tại mình ở đâu, làm nghề gì và thích uống gì?
+|   Threshold | Answer                                                                                                     | Rejected (conf < threshold)                                                               | Answer after 'Giờ mình đã chuyển về Đà Lạt rồi.'                                                          |
+|-------------|------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------|
+|         0   | Nơi ở hiện tại: Đà Lạt; Nghề nghiệp hiện tại: product manager; Đồ uống yêu thích: trà đào.                 | -                                                                                         | Nơi ở hiện tại: Đà Lạt; Nghề nghiệp hiện tại: product manager; Đồ uống yêu thích: trà đào.                |
+|         0.7 | Nơi ở hiện tại: Cần Thơ; Nghề nghiệp hiện tại: data engineer. Mình chưa có thông tin về đồ uống yêu thích. | location=Đà Lạt (0.45), profession=product manager (0.45), favorite_drink=trà đào (0.375) | Nơi ở hiện tại: Đà Lạt; Nghề nghiệp hiện tại: data engineer. Mình chưa có thông tin về đồ uống yêu thích. |
+
+B1 on the fixed datasets (Advanced only) — recall must not regress:
+| Suite               |   Threshold |   Recall |   Memory growth (bytes) |   Prompt tokens |
+|---------------------|-------------|----------|-------------------------|-----------------|
+| Standard            |         0   |        1 |                     340 |           18235 |
+| Standard            |         0.7 |        1 |                     340 |           18235 |
+| Long-Context Stress |         0   |        1 |                     238 |            8595 |
+| Long-Context Stress |         0.7 |        1 |                     238 |            8595 |
+
+## B2 — memory decay (fake clock, half-life 7 days, min_strength 0.25, name protected)
+Day 0: name + location Cần Thơ + pet (1 mention each), profession x3. Ask on day 20 in a new thread.
+| Scenario                             | Forgotten on day 20   | Answer                                                                                                            |
+|--------------------------------------|-----------------------|-------------------------------------------------------------------------------------------------------------------|
+| No decay                             | -                     | Tên: Hoàng Mai; Nơi ở hiện tại: Cần Thơ; Nghề nghiệp hiện tại: data engineer; Thú cưng: mèo tên Mướp.             |
+| Decay                                | location, pet         | Tên: Hoàng Mai; Nghề nghiệp hiện tại: data engineer. Mình chưa có thông tin về nơi ở hiện tại, thú cưng.          |
+| Decay + location re-mentioned day 10 | pet                   | Tên: Hoàng Mai; Nơi ở hiện tại: Cần Thơ; Nghề nghiệp hiện tại: data engineer. Mình chưa có thông tin về thú cưng. |

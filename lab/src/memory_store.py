@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -188,6 +189,86 @@ class UserProfileStore:
             self.write_text(user_id, existing + new_line)
             changed = True
         return changed
+
+    # -- memory decay (bonus B2) -----------------------------------------------
+
+    def meta_path_for(self, user_id: str) -> Path:
+        return self.path_for(user_id).with_name("memory_meta.json")
+
+    def read_meta(self, user_id: str) -> dict[str, dict[str, float]]:
+        path = self.meta_path_for(user_id)
+        if not path.is_file():
+            return {}
+        return json.loads(path.read_bytes().decode("utf-8"))
+
+    def _write_meta(self, user_id: str, meta: dict[str, dict[str, float]]) -> None:
+        path = self.meta_path_for(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(json.dumps(meta, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8"))
+
+    def touch_facts(self, user_id: str, keys: Iterable[str], now: float) -> None:
+        """Ghi nhận các field vừa được user nhắc lại: hits += 1, last_seen = now."""
+
+        keys = [key for key in keys if key in PROFILE_FIELDS]
+        if not keys:
+            return
+        meta = self.read_meta(user_id)
+        for key in keys:
+            entry = meta.get(key, {"hits": 0, "first_seen": now})
+            entry["hits"] = int(entry.get("hits", 0)) + 1
+            entry["last_seen"] = now
+            meta[key] = entry
+        self._write_meta(user_id, meta)
+
+    def apply_decay(self, user_id: str, policy: "DecayPolicy", now: float) -> list[str]:
+        """Xoá khỏi User.md các field có strength < policy.min_strength; trả về danh sách field bị xoá."""
+
+        meta = self.read_meta(user_id)
+        if not meta:
+            return []
+        current = parse_profile(self.read_text(user_id))
+        removed: list[str] = []
+        for key, value in current.items():
+            if key in policy.protected_fields or key not in meta:
+                continue  # field bảo vệ hoặc không có metadata (ghi tay) thì không tự quên
+            if policy.strength(meta[key], now) >= policy.min_strength:
+                continue
+            if self.edit_text(user_id, f"- {key}: {value}\n", ""):
+                removed.append(key)
+                meta.pop(key, None)
+        if removed:
+            self._write_meta(user_id, meta)
+        return removed
+
+
+@dataclass(frozen=True)
+class DecayPolicy:
+    """Memory decay xác định (bonus B2).
+
+    strength = 0.5 ** (age / (half_life_seconds * hits)), với age = now - last_seen.
+    Fact được nhắc `hits` lần có nửa chu kỳ dài gấp `hits` lần; mỗi lần nhắc lại đặt age về 0.
+    Field bị quên khi strength < min_strength. Với min_strength = 0.25, fact sống được
+    2 * hits * half_life kể từ lần nhắc cuối. `protected_fields` (mặc định: tên) không bao giờ bị quên.
+    """
+
+    half_life_seconds: float
+    min_strength: float = 0.25
+    protected_fields: tuple[str, ...] = ("name",)
+
+    def strength(self, entry: dict[str, float], now: float) -> float:
+        hits = max(1, int(entry.get("hits", 1)))
+        age = max(0.0, now - float(entry.get("last_seen", now)))
+        return 0.5 ** (age / (self.half_life_seconds * hits))
+
+    @classmethod
+    def from_env(cls) -> "DecayPolicy | None":
+        """Bật bằng `PROFILE_DECAY_HALF_LIFE_DAYS` (mặc định tắt để benchmark core không đổi)."""
+
+        raw = os.getenv("PROFILE_DECAY_HALF_LIFE_DAYS", "").strip()
+        if not raw:
+            return None
+        days = float(raw)
+        return cls(half_life_seconds=days * 86400) if days > 0 else None
 
 
 # ---------------------------------------------------------------------------
@@ -386,46 +467,99 @@ def _extract_interests(sentence: str) -> str | None:
     return LIST_SEPARATOR.join(seen) if seen else None
 
 
-def _first_value(patterns: Iterable[re.Pattern[str]], sentence: str) -> str | None:
-    for pattern in patterns:
+# --- confidence (bonus B1) ----------------------------------------------------
+
+# Độ tin cậy gốc khi một field được bắt bằng mẫu khẳng định rõ ràng.
+BASE_CONFIDENCE = {
+    "name": 0.95,
+    "location": 0.9,
+    "profession": 0.9,
+    "response_style": 0.85,
+    "interests": 0.8,
+    "favorite_drink": 0.9,
+    "favorite_food": 0.9,
+    "pet": 0.85,
+}
+# Mẫu yếu hơn (ví dụ "thích uống X" thay vì "đồ uống yêu thích là X").
+WEAK_PATTERN_CONFIDENCE = 0.75
+# Câu có từ rào đón / dự định tương lai: fact chưa chắc là hiện tại -> nhân hệ số này.
+HEDGE_FACTOR = 0.5
+_HEDGE = re.compile(
+    # "khi/nếu có thể" = "khi nào được thì…" (lịch sự), không phải rào đón về độ thật của fact.
+    r"(?<!\w)(?:có lẽ|hình như|chắc là|chắc sẽ|không chắc|(?<!khi )(?<!nếu )có thể|có khi|dự định|định(?!\s+cư)|sắp|sẽ|"
+    r"cân nhắc|đang tính|biết đâu|nghe nói|đoán là)(?!\w)",
+    re.IGNORECASE,
+)
+# Ngưỡng mặc định khi tóm tắt (CompactMemoryManager không nhận config).
+SUMMARY_MIN_CONFIDENCE = 0.7
+
+
+def _first_value_scored(patterns: Iterable[re.Pattern[str]], sentence: str, base: float) -> tuple[str, float] | None:
+    for index, pattern in enumerate(patterns):
         match = pattern.search(sentence)
         if match:
             value = _clean_value(match.group("v") + " ", _VALUE_STOPS)
             if value:
-                return value
+                return value, (base if index == 0 else min(base, WEAK_PATTERN_CONFIDENCE))
     return None
 
 
-def extract_profile_updates(message: str) -> dict[str, str]:
-    """Chuyển lời người dùng thành fact ổn định dạng `{field: value}` (key thuộc `PROFILE_FIELDS`).
+def extract_profile_candidates(message: str) -> list[tuple[str, str, float]]:
+    """Danh sách `(field, value, confidence)` theo thứ tự xuất hiện trong message.
 
     - Bỏ câu hỏi và câu yêu cầu nhắc lại (không lưu câu hỏi thành fact).
     - Câu điều kiện ("Nếu…", "Lát nữa…") chỉ được dùng cho preference style, không cho fact nhận dạng.
     - Correction: trong một câu, địa danh/nghề bị phủ định ("không còn ở", "từ … sang") bị loại,
-      giá trị hợp lệ cuối cùng thắng; ở mức hồ sơ, field đơn trị mới ghi đè giá trị cũ.
+      giá trị hợp lệ cuối cùng thắng.
     - Nhiễu: địa danh gắn với "đi họp", "chỉ là…", nghề trong câu đùa bị loại.
+    - Confidence = BASE_CONFIDENCE (hoặc WEAK_PATTERN_CONFIDENCE), nhân HEDGE_FACTOR nếu câu có
+      từ rào đón/dự định ("có lẽ", "sẽ", "đang tính"…).
     """
 
-    updates: dict[str, str] = {}
+    candidates: list[tuple[str, str, float]] = []
     for sentence in split_sentences(message):
         if is_recall_request(sentence):
             continue
+        factor = HEDGE_FACTOR if _HEDGE.search(sentence) else 1.0
+        scored: list[tuple[str, tuple[str, float] | None]] = []
         style = _extract_style(sentence)
-        if style:
-            updates = merge_profile(updates, {"response_style": style})
-        if _CONDITIONAL_START.search(sentence):
-            continue
-        found = {
-            "name": _extract_name(sentence),
-            "location": _extract_location(sentence),
-            "profession": _extract_profession(sentence),
-            "interests": _extract_interests(sentence),
-            "favorite_drink": _first_value(_DRINK_PATTERNS, sentence),
-            "favorite_food": _first_value(_FOOD_PATTERNS, sentence),
-            "pet": _first_value((_PET_PATTERN,), sentence),
-        }
-        updates = merge_profile(updates, {key: value for key, value in found.items() if value})
+        scored.append(("response_style", (style, BASE_CONFIDENCE["response_style"]) if style else None))
+        if not _CONDITIONAL_START.search(sentence):
+            for key, extractor in (
+                ("name", _extract_name),
+                ("location", _extract_location),
+                ("profession", _extract_profession),
+                ("interests", _extract_interests),
+            ):
+                value = extractor(sentence)
+                scored.append((key, (value, BASE_CONFIDENCE[key]) if value else None))
+            scored.append(("favorite_drink", _first_value_scored(_DRINK_PATTERNS, sentence, BASE_CONFIDENCE["favorite_drink"])))
+            scored.append(("favorite_food", _first_value_scored(_FOOD_PATTERNS, sentence, BASE_CONFIDENCE["favorite_food"])))
+            scored.append(("pet", _first_value_scored((_PET_PATTERN,), sentence, BASE_CONFIDENCE["pet"])))
+        for key, item in scored:
+            if item:
+                candidates.append((key, item[0], round(item[1] * factor, 3)))
+    return candidates
+
+
+def extract_profile_updates(message: str, min_confidence: float = 0.0) -> dict[str, str]:
+    """Chuyển lời người dùng thành fact ổn định dạng `{field: value}` (key thuộc `PROFILE_FIELDS`).
+
+    Chỉ giữ ứng viên có confidence >= `min_confidence` (mặc định 0 = giữ tất cả), sau đó gộp theo
+    thứ tự: field đơn trị lấy giá trị sau cùng, field đa trị hợp nhất. Xem `extract_profile_candidates`.
+    """
+
+    updates: dict[str, str] = {}
+    for key, value, confidence in extract_profile_candidates(message):
+        if confidence >= min_confidence:
+            updates = merge_profile(updates, {key: value})
     return updates
+
+
+def rejected_candidates(message: str, min_confidence: float) -> list[tuple[str, str, float]]:
+    """Ứng viên bị loại vì confidence thấp — trả về để log/giải thích."""
+
+    return [item for item in extract_profile_candidates(message) if item[2] < min_confidence]
 
 
 # ---------------------------------------------------------------------------
@@ -531,7 +665,7 @@ def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> st
             snippets.extend(old_snippets)
             continue
         if role == "user":
-            facts = merge_profile(facts, extract_profile_updates(content))
+            facts = merge_profile(facts, extract_profile_updates(content, SUMMARY_MIN_CONFIDENCE))
         if role == "assistant" and content.startswith(_ACK_PREFIX):
             continue  # câu xác nhận không mang thông tin, không tốn chỗ trong summary
         if content.strip():
